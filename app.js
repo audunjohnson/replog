@@ -201,8 +201,15 @@
       </div>`;
   }
 
+  // A set's rep target: what was done in this set last workout, else the program target.
+  const setTarget = (en, s) => s.target || en.targetReps || 1;
+  function targetPill(e) {
+    const t = e.sets.map(s => setTarget(e, s));
+    return t.every(x => x === t[0]) ? `${t.length} × ${t[0]}` : `${t.join(', ')} reps`;
+  }
+
   // One row per set: weight (editable per set) and the reps actually done. The first +
-  // logs the target reps; − below 1 un-logs the set.
+  // logs that set's target (shown as the placeholder); − below 1 un-logs the set.
   function renderSetRow(e, idx, s, k) {
     return `
       <div class="set-row ${s.reps > 0 ? 'logged' : ''}" data-s="${k}">
@@ -211,7 +218,7 @@
           : `<input class="weight-in set-in set-wt" type="number" inputmode="decimal" step="2.5" min="0" data-action="set-w" data-e="${idx}" data-s="${k}" value="${s.weight}" aria-label="Set ${k + 1} weight">`}
         <div class="set-r">
           <button class="step sm" data-action="set-reps-bump" data-e="${idx}" data-s="${k}" data-d="-1" aria-label="One less rep">−</button>
-          <input class="weight-in set-in" type="number" inputmode="numeric" step="1" min="0" placeholder="${e.targetReps}" data-action="set-reps" data-e="${idx}" data-s="${k}" value="${s.reps > 0 ? s.reps : ''}" aria-label="Set ${k + 1} reps">
+          <input class="weight-in set-in" type="number" inputmode="numeric" step="1" min="0" placeholder="${setTarget(e, s)}" data-action="set-reps" data-e="${idx}" data-s="${k}" value="${s.reps > 0 ? s.reps : ''}" aria-label="Set ${k + 1} reps">
           <button class="step sm" data-action="set-reps-bump" data-e="${idx}" data-s="${k}" data-d="1" aria-label="One more rep">+</button>
         </div>
       </div>`;
@@ -235,7 +242,7 @@
          </div>`;
     return `
       <div class="card entry counter-card ${all ? 'done' : ''}" data-e="${idx}">
-        <div class="cc-head"><div class="entry-title">${esc(e.name)}${isEveryDay(e.exerciseId) ? ' <span class="every-tag">every day</span>' : ''}</div><span class="target-pill">${e.sets.length} × ${e.targetReps}</span></div>
+        <div class="cc-head"><div class="entry-title">${esc(e.name)}${isEveryDay(e.exerciseId) ? ' <span class="every-tag">every day</span>' : ''}</div><span class="target-pill">${targetPill(e)}</span></div>
         <div class="last-line">${lastAccText(e.exerciseId)}</div>
         <div class="set-table">
           <div class="set-row set-hdr"><span>Set</span><span>${e.bodyweight ? 'Bodyweight' : `Weight (${unit()})`}</span><span>Reps</span></div>
@@ -833,9 +840,9 @@
       case 'set-reps-bump': withActive(x => {
         const en = x.entries[e], s = en.sets[+t.dataset.s], d = +t.dataset.d;
         if (s.reps > 0) s.reps = s.reps + d > 0 ? s.reps + d : null;
-        else if (d > 0) { s.reps = en.targetReps || 1; haptic(10); }
+        else if (d > 0) { s.reps = setTarget(en, s); haptic(10); }
       }); syncAcc(e); break;
-      case 'set-add': withActive(x => { const en = x.entries[e]; const last = en.sets[en.sets.length - 1]; en.sets.push({ weight: last ? last.weight : en.weight, reps: null }); }); replaceAcc(e); break;
+      case 'set-add': withActive(x => { const en = x.entries[e]; const last = en.sets[en.sets.length - 1]; en.sets.push({ weight: last ? last.weight : en.weight, reps: null, target: last ? setTarget(en, last) : en.targetReps }); }); replaceAcc(e); break;
       case 'set-remove': withActive(x => { const en = x.entries[e]; if (en.sets.length > 1) en.sets.pop(); }); replaceAcc(e); break;
       case 'acc-next-bump': withActive(x => { const en = x.entries[e]; en.nextWeight = bumpWeight(DB.nextWeightOf(en), +t.dataset.d); }); syncAcc(e); break;
 

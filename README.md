@@ -10,13 +10,14 @@ Built around a three-day split: **Leg Day**, **Push Day** (chest/shoulders/trice
 
 - **Days** — each day has an *ordered, customizable* list of exercises; a workout runs the
   whole list. Sets default to 3 with a target rep count (default 3×8; sit-ups 3×10; calf
-  raise 3×20).
+  raise 3×20); after that, each exercise starts with the sets and per-set reps you did
+  last time.
 - **Every-day exercises** (Face pull, Pikes by default) — one shared exercise added to the
   end of every day's workout. Editing it in Program, or its "Next time" weight in any
   workout, updates it on all days.
 - **Workout screen** — each exercise shows one row per set. Weight is editable per set
   (changing a set's weight carries to later unlogged sets); record the reps you actually
-  did with −/+ or by typing (the first + fills in the target). Add or remove sets on the
+  did with −/+ or by typing (the first + fills in last time's reps for that set). Add or remove sets on the
   fly. **Next time** sets the weight the exercise starts at next workout — it follows your
   heaviest logged set unless you change it. While a workout is active the screen stays
   awake (wake lock).

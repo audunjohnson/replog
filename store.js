@@ -12,7 +12,8 @@
  *       reps is the target; weight is the working weight each workout starts from.
  *
  * Session (logged per set):
- *   set     = { weight, reps }   weight null for bodyweight; reps null until logged
+ *   set     = { weight, reps, target }   weight null for bodyweight; reps null until
+ *             logged; target = reps done in this set last workout (active session only)
  *   entry   = { exerciseId, name, unit, bodyweight, targetReps, weight, nextWeight, sets:[set] }
  *   session = { id, date, startedAt, finishedAt, day, entries:[entry] }
  *   Stored newest-first. Legacy sessions (schema < 5) instead carry `pullups` and
@@ -189,10 +190,15 @@ const DB = (() => {
       id: uid(), date: nowISO(), startedAt: nowISO(), finishedAt: null, day,
       entries: getWorkoutExercises(day).map(e => {
         const wt = e.bodyweight ? null : e.weight;
+        // Sets and each set's reps carry over from last time; the program's sets × reps
+        // only seed the first workout.
+        const last = lastPerformance(e.id);
+        const prev = last ? doneSets(last.entry) : null;
         return {
           exerciseId: e.id, name: e.name, unit: u, bodyweight: !!e.bodyweight, targetReps: e.reps,
           weight: wt, nextWeight: null,
-          sets: Array.from({ length: e.sets || 3 }, () => ({ weight: wt, reps: null })),
+          sets: Array.from({ length: prev ? prev.length : (e.sets || 3) }, (_, i) =>
+            ({ weight: wt, reps: null, target: prev ? prev[i].reps : e.reps })),
         };
       }),
     };
@@ -213,7 +219,7 @@ const DB = (() => {
       const ex = list.find(x => x.id === en.exerciseId);
       const nw = nextWeightOf(en);
       if (ex && !ex.bodyweight && typeof nw === 'number' && ex.weight !== nw) { ex.weight = nw; changed = true; }
-      en.sets = doneSets(en);
+      en.sets = doneSets(en).map(s => ({ weight: s.weight, reps: s.reps }));
     });
     if (changed) saveExercises(list);
 

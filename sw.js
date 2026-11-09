@@ -1,13 +1,17 @@
 /* sw.js — offline app shell cache for Augie Swole.
  * Bump CACHE when any cached file changes so clients pick up the new version. */
-const CACHE = 'augie-swole-v24';
+const CACHE = 'augie-swole-v26';
 const ASSETS = [
   '.', 'index.html', 'styles.css', 'store.js', 'app.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-180.png', 'icons/icon-maskable-512.png',
 ];
 
+// cache: 'reload' skips the browser's HTTP cache, which can still hold the previous
+// deploy's files (GitHub Pages serves max-age=600) and would freeze them into the new CACHE.
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE)
+    .then((c) => c.addAll(ASSETS.map((u) => new Request(u, { cache: 'reload' }))))
+    .then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (e) => {
