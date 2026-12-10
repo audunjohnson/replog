@@ -344,12 +344,19 @@
   // Coalescing state for preview stepping — see scheduleGalaxyPaint below.
   let galaxyStepRaf = 0, galaxyStepRebuild = false;
 
+  // Stars just added by a finished workout: { from, to, added, arrive, pending, end }.
+  // Star i in [from, to) stays hidden until arrive[i - from] (a performance.now() time,
+  // set as its particle lands), shows in the fresh blue, holds, then fades to gold.
+  let galaxyFresh = null;
+  const FRESH_HOLD = 900, FRESH_FADE = 3200; // ms
+
   // Start or stop the rotation loop to match current state: stars to show, canvas
   // still in the DOM, and the live OS motion preference. An empty sky or a static
-  // preference gets exactly one painted frame and no running loop.
+  // preference gets exactly one painted frame and no running loop — except while new
+  // stars are still fading in, which needs frames (rotation stays frozen then).
   function syncGalaxyLoop() {
     const g = galaxy;
-    const want = !!(g.canvas && g.canvas.isConnected && g.n > 0 && !GALAXY_MQ.matches);
+    const want = !!(g.canvas && g.canvas.isConnected && g.n > 0 && (!GALAXY_MQ.matches || galaxyFresh));
     if (want && !g.raf) { g.lastDraw = 0; g.raf = requestAnimationFrame(galaxyTick); }
     else if (!want && g.raf) { cancelAnimationFrame(g.raf); g.raf = 0; }
   }
@@ -435,17 +442,19 @@
     g.glow = c; g.glowKey = key;
   }
 
-  function buildSprite() {
+  const GOLD_STOPS = [[0, 'rgba(255, 252, 240, 1)'], [0.2, 'rgba(248, 233, 178, 0.9)'], [0.55, 'rgba(214, 182, 94, 0.28)'], [1, 'rgba(214, 182, 94, 0)']];
+  const FRESH_STOPS = [[0, 'rgba(245, 253, 255, 1)'], [0.2, 'rgba(165, 228, 255, 0.95)'], [0.55, 'rgba(80, 175, 255, 0.32)'], [1, 'rgba(80, 175, 255, 0)']];
+  function buildSprite(stops) {
     const c = document.createElement('canvas'); c.width = c.height = 64;
     const x = c.getContext('2d'); if (!x) return null;
     const gr = x.createRadialGradient(32, 32, 0, 32, 32, 32);
-    gr.addColorStop(0, 'rgba(255, 252, 240, 1)');
-    gr.addColorStop(0.2, 'rgba(248, 233, 178, 0.9)');
-    gr.addColorStop(0.55, 'rgba(214, 182, 94, 0.28)');
-    gr.addColorStop(1, 'rgba(214, 182, 94, 0)');
+    stops.forEach(([at, col]) => gr.addColorStop(at, col));
     x.fillStyle = gr; x.fillRect(0, 0, 64, 64);
     return c;
   }
+  // Blue "new star" sprite, shared by the finish effect and the galaxy; built once.
+  let freshSprite = null;
+  const getFreshSprite = () => freshSprite || (freshSprite = buildSprite(FRESH_STOPS));
 
   const G_TILT_C = Math.cos(0.42), G_TILT_S = Math.sin(0.42); // fixed axial tilt
   const G_COL = ['#b9ab74', '#e9dcae'];                        // faint / medium gold
@@ -475,6 +484,9 @@
       pa[i] = 0.2 + 0.8 * q;
       pq[i] = q >= 0.667 ? 2 : q >= 0.333 ? 1 : 0;
     }
+    // Stars below nOld draw the normal way; fresh ones (if any) are drawn last.
+    const fr = galaxyFresh, now = fr ? performance.now() : 0;
+    const nOld = fr ? Math.min(n, fr.from) : n;
     // Constellation lines, batched into three depth buckets (few state changes).
     const L = g.links;
     if (L.length) {
@@ -483,7 +495,8 @@
         ctx.globalAlpha = [0.06, 0.11, 0.18][b];
         ctx.beginPath();
         for (let l = 0; l < L.length; l += 2) {
-          const i1 = L[l], i2 = L[l + 1];
+          const i1 = L[l], i2 = L[l + 1]; // i1 is the newer star
+          if (i1 >= nOld && !(i1 < fr.to && fr.arrive[i1 - fr.from] <= now)) continue; // not arrived yet
           const am = (pa[i1] + pa[i2]) / 2;
           if ((am < 0.55 ? 0 : am < 0.8 ? 1 : 2) !== b) continue;
           ctx.moveTo(px[i1], py[i1]); ctx.lineTo(px[i2], py[i2]);
@@ -498,7 +511,7 @@
       for (let t = 0; t < 2; t++) {
         ctx.fillStyle = G_COL[t];
         const sz = t ? s1 : s0, off = sz / 2;
-        for (let i = 0; i < n; i++) {
+        for (let i = 0; i < nOld; i++) {
           if (tier[i] !== t || pq[i] !== b) continue;
           ctx.fillRect(px[i] - off, py[i] - off, sz, sz);
         }
@@ -506,14 +519,53 @@
     }
     // Bright stars (~3%) as pre-rendered glow sprites.
     if (g.sprite) {
-      for (let i = 0; i < n; i++) {
+      for (let i = 0; i < nOld; i++) {
         if (tier[i] !== 2) continue;
         const sz = R * 0.05 * (0.5 + 0.7 * pa[i]);
         ctx.globalAlpha = Math.min(1, 0.35 + 0.75 * pa[i]);
         ctx.drawImage(g.sprite, px[i] - sz / 2, py[i] - sz / 2, sz, sz);
       }
     }
+    // Fresh stars: a blue glow that pops on arrival, holds, then cross-fades into the
+    // star's normal gold look (so the hand-off to the batched loops above is seamless).
+    // Per-star state changes are fine here: a workout adds at most a few hundred.
+    const fs = getFreshSprite();
+    if (fr && fs) {
+      for (let i = nOld, end = Math.min(n, fr.to); i < end; i++) {
+        const age = now - fr.arrive[i - fr.from];
+        if (!(age >= 0)) continue; // Infinity until its particle lands
+        const u = Math.min(1, Math.max(0, (age - FRESH_HOLD) / FRESH_FADE));
+        const pop = 1 + 0.9 * Math.max(0, 1 - age / 450);
+        if (u < 1) {
+          const sz = R * 0.05 * (0.6 + 0.6 * pa[i]) * pop;
+          ctx.globalAlpha = (1 - u) * (0.55 + 0.45 * pa[i]);
+          ctx.drawImage(fs, px[i] - sz / 2, py[i] - sz / 2, sz, sz);
+        }
+        if (u > 0) {
+          if (tier[i] === 2 && g.sprite) {
+            const sz = R * 0.05 * (0.5 + 0.7 * pa[i]);
+            ctx.globalAlpha = u * Math.min(1, 0.35 + 0.75 * pa[i]);
+            ctx.drawImage(g.sprite, px[i] - sz / 2, py[i] - sz / 2, sz, sz);
+          } else {
+            const sz = tier[i] ? s1 : s0;
+            ctx.globalAlpha = u * [0.35, 0.65, 1][pq[i]];
+            ctx.fillStyle = G_COL[tier[i] ? 1 : 0];
+            ctx.fillRect(px[i] - sz / 2, py[i] - sz / 2, sz, sz);
+          }
+        }
+      }
+    }
     ctx.globalAlpha = 1;
+  }
+
+  // Screen (CSS px) position of star i as last drawn, written into `out` (no
+  // allocation: the finish effect asks for every flying star, every frame).
+  function galaxyStarScreen(i, rect, out) {
+    const g = galaxy;
+    if (!g.canvas || !rect || i >= g.n || !g.w) return false;
+    const k = rect.width / g.w;
+    out.x = rect.left + g.px[i] * k; out.y = rect.top + g.py[i] * k;
+    return true;
   }
 
   // Cap the draw cadence by wall-clock, NOT by rAF cadence: ProMotion iPhones fire
@@ -528,12 +580,13 @@
     const since = t - g.lastDraw;
     if (since < (g.heavy ? 50 : 33)) return; // throttle regardless of display refresh rate
     const dt = Math.min(0.1, since / 1000); g.lastDraw = t;
-    g.angle += 0.07 * dt; // one revolution ≈ 90 s
+    if (!GALAXY_MQ.matches) g.angle += 0.07 * dt; // one revolution ≈ 90 s
     const t0 = performance.now();
-    try { drawGalaxy(); } catch { stopGalaxy(); return; } // fail static, never wedge
+    try { drawGalaxy(); } catch { galaxyFresh = null; stopGalaxy(); return; } // fail static, never wedge
     const ms = performance.now() - t0;
     g.ema = g.ema ? g.ema * 0.9 + ms * 0.1 : ms;
     g.heavy = g.ema > 20;
+    if (galaxyFresh && t0 > galaxyFresh.end) { galaxyFresh = null; syncGalaxyLoop(); } // fade done
   }
 
   function stopGalaxy() {
@@ -554,7 +607,7 @@
     const dpr = Math.min(2, window.devicePixelRatio || 1); // 3× buys nothing here
     g.canvas = canvas; g.ctx = ctx;
     g.w = g.h = canvas.width = canvas.height = Math.max(1, Math.round(css * dpr));
-    if (!g.sprite) g.sprite = buildSprite();
+    if (!g.sprite) g.sprite = buildSprite(GOLD_STOPS);
     setStarCount(shownStars());
     g.ema = 0; g.heavy = false; g.lastDraw = 0;
     drawGalaxy(); // first frame now — and the only one when the loop stays off
@@ -576,7 +629,8 @@
     const total = DB.totalReps();
     if (!total) return 'An empty sky — every rep you log adds a star.';
     if (total > STAR_CAP) return `${fmtNum(total)} reps — your sky is full (${fmtNum(STAR_CAP)} stars shown).`;
-    return `${fmtNum(total)} ${total === 1 ? 'star' : 'stars'} — one for every rep.`;
+    const added = galaxyFresh ? ` +${fmtNum(galaxyFresh.added)} from this workout.` : '';
+    return `${fmtNum(total)} ${total === 1 ? 'star' : 'stars'} — one for every rep.${added}`;
   }
   const galaxyAria = () => { const n = shownStars(); return `A slowly rotating sphere of ${fmtNum(n)} ${n === 1 ? 'star' : 'stars'}`; };
   const galaxyPreviewLabel = () => `Preview · ${fmtNum(galaxyPreview)} stars`;
@@ -645,6 +699,247 @@
       const rebuild = galaxyStepRebuild; galaxyStepRebuild = false;
       paintGalaxy(rebuild);
     });
+  }
+
+  /* ---------------- FINISH effect (reps → counter → stars → galaxy) ----------------
+   * Finishing a workout plays one short timeline on a single overlay canvas:
+   *   A  each logged set's reps fly from its row into a big counter that races up;
+   *   B  the total dissolves into blue stars in the shape of the number;
+   *   C1 the stars stream into the Galaxy tab, and the view switches to the galaxy;
+   *   C2 they stream back out of the tab to their real spots in the sphere, where the
+   *      galaxy takes over (blue, then fading to gold — see galaxyFresh).
+   * Same rules as the galaxy (see its notes): canvas + one rAF loop capped at ~60 fps
+   * by wall-clock, no per-frame DOM writes or allocations in the hot loop, no
+   * backdrop-filter. A tap skips to the end; a safety timer and try/catch end it too,
+   * so it can never wedge the UI. Reduced motion skips straight to the galaxy. */
+  const FX_FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-ui, sans-serif';
+  const FX_MAX_STARS = 240; // flying particles; past this, each one carries a few stars
+  const CHIP_DUR = 520, B_DUR = 750, C1_SPREAD = 450, C1_DUR = 620, C2_GAP = 120, C2_SPREAD = 550, C2_DUR = 800;
+  const bez = (a, b, c, t) => (1 - t) * (1 - t) * a + 2 * (1 - t) * t * b + t * t * c;
+  const easeIO = (p) => (p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2);
+  let fx = null;
+
+  // Logged reps on screen, read before the workout view goes away. Rows scrolled out
+  // of view start just past the screen edge and fly in.
+  function finishSources() {
+    const out = [];
+    content.querySelectorAll('.set-row.logged [data-action="set-reps"]').forEach(inp => {
+      const v = parseInt(inp.value, 10); if (!(v > 0)) return;
+      const r = inp.getBoundingClientRect();
+      out.push({ x: r.left + r.width / 2, y: Math.max(-30, Math.min(innerHeight + 30, r.top + r.height / 2)), v });
+    });
+    return out;
+  }
+
+  // P points spread over the pixels of `text` drawn centered at (cx, cy).
+  function glyphPoints(text, font, fontPx, cx, cy, P) {
+    const sx = new Float32Array(P).fill(cx), sy = new Float32Array(P).fill(cy);
+    const cv = document.createElement('canvas'), x = cv.getContext('2d', { willReadFrequently: true });
+    if (!x) return { sx, sy };
+    x.font = font;
+    const w = Math.ceil(x.measureText(text).width) + 8, h = Math.ceil(fontPx * 1.3);
+    cv.width = w; cv.height = h;
+    x.font = font; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillStyle = '#fff';
+    x.fillText(text, w / 2, h / 2);
+    const d = x.getImageData(0, 0, w, h).data, pts = [];
+    for (let y = 0; y < h; y += 2) for (let i = 0; i < w; i += 2) if (d[(y * w + i) * 4 + 3] > 128) pts.push(i, y);
+    cv.width = cv.height = 0; // release the backing store now
+    const M = pts.length / 2;
+    if (M) for (let k = 0; k < P; k++) {
+      const m = Math.min(M - 1, Math.floor((k + gRnd(k * 13 + 2)) * (M / P)));
+      sx[k] = cx - w / 2 + pts[2 * m] + gRnd(k * 13 + 4) * 2 - 1;
+      sy[k] = cy - h / 2 + pts[2 * m + 1] + gRnd(k * 13 + 6) * 2 - 1;
+    }
+    return { sx, sy };
+  }
+
+  function showGalaxyWith(fresh) { galaxyFresh = fresh; galaxyPreview = null; view = 'galaxy'; render(); }
+  function landAllFresh(fresh) {
+    if (!fresh) return null;
+    const now = performance.now();
+    fresh.arrive.fill(now); fresh.pending = 0; fresh.end = now + FRESH_HOLD + FRESH_FADE;
+    return fresh;
+  }
+  // Particle k carries an even share of the new stars; they appear as it lands.
+  function landFresh(f, k, now) {
+    const fr = f.fresh; if (!fr) return;
+    const F = fr.to - fr.from;
+    for (let j = Math.floor(k * F / f.P), hi = Math.floor((k + 1) * F / f.P); j < hi; j++) fr.arrive[j] = now;
+    if (--fr.pending === 0) fr.end = now + FRESH_HOLD + FRESH_FADE;
+  }
+
+  function celebrateFinish(sources, before, after) {
+    const from = Math.min(before, STAR_CAP), to = Math.min(after, STAR_CAP), added = after - before;
+    const P = Math.max(1, Math.min(FX_MAX_STARS, added));
+    const fresh = to > from ? { from, to, added, arrive: new Float64Array(to - from).fill(Infinity), pending: P, end: Infinity } : null;
+    const sprite = getFreshSprite();
+    const W = innerWidth, H = innerHeight;
+    const cv = document.createElement('canvas'), ctx = cv.getContext('2d');
+    if (GALAXY_MQ.matches || !sprite || !ctx || !added) return showGalaxyWith(landAllFresh(fresh));
+
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    cv.className = 'fx-canvas'; cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const root = document.createElement('div');
+    root.className = 'fx';
+    root.innerHTML = '<div class="fx-dim"></div><div class="fx-skip">Tap to skip</div>';
+    root.appendChild(cv);
+
+    const tab = tabbar.querySelector('.tab[data-tab="galaxy"]');
+    const ico = tab && (tab.querySelector('.tab-ico') || tab);
+    const tr = ico ? ico.getBoundingClientRect() : { left: W / 2, top: H - 40, width: 0, height: 0 };
+    const tx = tr.left + tr.width / 2, ty = tr.top + tr.height / 2;
+    const cx = W / 2, cy = H * 0.4, fontPx = Math.round(Math.min(140, W * 0.3));
+    const font = `800 ${fontPx}px ${FX_FONT}`;
+
+    const N = sources.length, stg = Math.min(70, 700 / Math.max(1, N));
+    const chips = sources.map((s, i) => ({ x: s.x, y: s.y, v: s.v, label: String(s.v), t: 200 + i * stg, done: false, bend: (gRnd(i * 3 + 7) - 0.5) * 160 }));
+    const B0 = (N ? chips[N - 1].t + CHIP_DUR : 300) + 300;
+    const C1_0 = B0 + B_DUR, C1_END = C1_0 + C1_SPREAD + C1_DUR;
+    const C2_0 = C1_END + C2_GAP, C2_END = C2_0 + C2_SPREAD + C2_DUR;
+
+    // Particles: their spot in the number, flight curves, and the star each flies to.
+    const { sx, sy } = glyphPoints(fmtNum(added), font, fontPx, cx, cy, P);
+    const c1x = new Float32Array(P), c1y = new Float32Array(P), c2dx = new Float32Array(P), c2dy = new Float32Array(P);
+    const delay = new Float32Array(P), tgt = new Int32Array(P);
+    const F = fresh ? to - from : 0, nAll = Math.min(after, STAR_CAP);
+    for (let k = 0; k < P; k++) {
+      const hx = cx + (sx[k] - cx) * 1.1, hy = cy + (sy[k] - cy) * 1.1;
+      c1x[k] = (hx + tx) / 2 + (gRnd(k * 5 + 1) - 0.5) * W * 0.7;
+      c1y[k] = (hy + ty) / 2 + (gRnd(k * 5 + 2) - 0.5) * 120;
+      c2dx[k] = (gRnd(k * 5 + 3) - 0.5) * W * 0.6;
+      c2dy[k] = 40 + gRnd(k * 5 + 4) * 140;
+      delay[k] = gRnd(k * 5 + 5) * 250;
+      // the first star of its share; with a full sky, any existing star to merge into
+      tgt[k] = F ? from + Math.floor(k * F / P) : Math.floor(gRnd(k * 11 + 5) * nAll);
+    }
+
+    fx = {
+      root, ctx, sprite, tab, W, H, cx, cy, tx, ty, fontPx, font, P, added, fresh, chips,
+      B0, C1_0, C1_END, C2_0, C2_END, c1Step: C1_SPREAD / P, c2Step: C2_SPREAD / P,
+      sx, sy, c1x, c1y, c2dx, c2dy, delay, tgt, in1: new Uint8Array(P), out2: new Uint8Array(P),
+      target: 0, shown: 0, pulse: 0, glow: 0, pt: { x: 0, y: 0 },
+      raf: 0, t0: 0, last: 0, switched: false, safety: 0,
+    };
+    document.body.appendChild(root);
+    root.addEventListener('click', endFx);
+    if (tab) tab.classList.add('fx-lit');
+    tabbar.classList.add('galaxy-active'); // no backdrop blur under the animating canvas
+    requestAnimationFrame(() => root.classList.add('dimmed'));
+    fx.safety = setTimeout(endFx, C2_END + 4000);
+    fx.raf = requestAnimationFrame(fxTick);
+    haptic(15);
+  }
+
+  function fxTick(t) {
+    const f = fx; if (!f) return;
+    f.raf = requestAnimationFrame(fxTick);
+    if (!f.t0) f.t0 = t;
+    if (f.last && t - f.last < 15) return; // ≤ ~60 fps, even on 120 Hz displays
+    const dt = f.last ? Math.min(50, t - f.last) : 16; f.last = t;
+    try { fxFrame(f, t - f.t0, dt, t); } catch { endFx(); }
+  }
+
+  function fxFrame(f, e, dt, now) {
+    if (!f.switched && e >= f.C1_END) { // every star is inside the tab: open the galaxy
+      f.switched = true;
+      f.root.classList.remove('dimmed');
+      showGalaxyWith(f.fresh);
+    }
+    const c = f.ctx;
+    c.clearRect(0, 0, f.W, f.H);
+    c.textAlign = 'center'; c.textBaseline = 'middle';
+
+    // A — reps fly from their rows into the counter; each landing raises its target.
+    if (e < f.B0) {
+      c.font = `800 17px ${FX_FONT}`;
+      const fadeIn = Math.min(1, e / 180);
+      for (const ch of f.chips) {
+        const p = (e - ch.t) / CHIP_DUR;
+        if (p >= 1) { if (!ch.done) { ch.done = true; f.target += ch.v; f.pulse = 1; } continue; }
+        const q = p <= 0 ? 0 : easeIO(p), s = 1 - 0.45 * q;
+        const x = bez(ch.x, (ch.x + f.cx) / 2 + ch.bend, f.cx, q);
+        const y = bez(ch.y, Math.min(ch.y, f.cy) - 60, f.cy, q);
+        c.globalAlpha = fadeIn * (p > 0.85 ? (1 - p) / 0.15 : 1);
+        c.fillStyle = 'rgba(74, 222, 128, 0.18)';
+        c.beginPath(); c.arc(x, y, 17 * s, 0, Math.PI * 2); c.fill();
+        c.fillStyle = '#4ade80';
+        c.save(); c.translate(x, y); c.scale(s, s); c.fillText(ch.label, 0, 1); c.restore();
+      }
+    }
+
+    // The counter races toward its target, then dissolves (B) as the stars appear.
+    if (e >= f.B0 - 250) f.target = f.added; // includes any reps that weren't on screen
+    f.shown += (f.target - f.shown) * (1 - Math.exp(-dt / 70));
+    if (f.target - f.shown < 0.5) f.shown = f.target;
+    f.pulse *= Math.exp(-dt / 140);
+    const morph = Math.min(1, Math.max(0, (e - f.B0) / 350));
+    if (morph < 1) {
+      const sc = (1 + 0.12 * f.pulse) * (1 + 0.1 * morph);
+      c.globalAlpha = Math.min(1, e / 200) * (1 - morph);
+      c.fillStyle = '#f2f4f8';
+      c.font = f.font;
+      c.save(); c.translate(f.cx, f.cy); c.scale(sc, sc); c.fillText(fmtNum(Math.round(f.shown)), 0, 0); c.restore();
+      c.font = `700 15px ${FX_FONT}`; c.fillStyle = '#8b93a3';
+      c.fillText(f.added === 1 ? 'rep' : 'reps', f.cx, f.cy + f.fontPx * 0.62);
+    }
+
+    // Glow on the Galaxy tab while stars pour in and back out.
+    f.glow *= Math.exp(-dt / 400);
+    if (e >= f.C2_0 && e < f.C2_0 + C2_SPREAD) f.glow = Math.max(f.glow, 0.6);
+    if (f.glow > 0.02) {
+      const gs = 70 * (0.4 + f.glow);
+      c.globalAlpha = Math.min(1, 0.2 + f.glow);
+      c.drawImage(f.sprite, f.tx - gs / 2, f.ty - gs / 2, gs, gs);
+    }
+
+    // Stars: form the number (B), stream into the tab (C1), stream out to their spots (C2).
+    if (e >= f.B0) {
+      const msc = 1 + 0.1 * morph, S = 9;
+      const rect = f.switched && galaxy.canvas ? galaxy.canvas.getBoundingClientRect() : null;
+      for (let k = 0; k < f.P; k++) {
+        if (f.out2[k]) continue;
+        const hx = f.cx + (f.sx[k] - f.cx) * msc, hy = f.cy + (f.sy[k] - f.cy) * msc;
+        let x, y, s = S, a = 1;
+        const p1 = (e - (f.C1_0 + k * f.c1Step)) / C1_DUR;
+        if (p1 < 0) {
+          a = Math.min(1, Math.max(0, (e - f.B0 - f.delay[k]) / 300));
+          s *= 1 + 0.18 * Math.sin(now / 120 + k);
+          x = hx; y = hy;
+        } else if (p1 < 1) {
+          const q = p1 * p1;
+          x = bez(hx, f.c1x[k], f.tx, q); y = bez(hy, f.c1y[k], f.ty, q);
+          s *= 1 - 0.45 * q;
+        } else {
+          if (!f.in1[k]) { f.in1[k] = 1; f.glow = Math.min(1.3, f.glow + 0.08); }
+          const p2 = (e - (f.C2_0 + k * f.c2Step)) / C2_DUR;
+          if (p2 < 0) continue; // waiting inside the tab
+          if (p2 >= 1) { f.out2[k] = 1; landFresh(f, k, now); continue; }
+          const q = 1 - Math.pow(1 - p2, 3), pt = f.pt;
+          if (!galaxyStarScreen(f.tgt[k], rect, pt)) { pt.x = f.W / 2; pt.y = f.H * 0.3; }
+          x = bez(f.tx, (f.tx + pt.x) / 2 + f.c2dx[k], pt.x, q);
+          y = bez(f.ty, Math.min(f.ty, pt.y) - f.c2dy[k], pt.y, q);
+          s *= 0.55 + 0.45 * q;
+        }
+        c.globalAlpha = a;
+        c.drawImage(f.sprite, x - s / 2, y - s / 2, s, s);
+      }
+    }
+    c.globalAlpha = 1;
+    if (e >= f.C2_END) endFx();
+  }
+
+  // End (or skip) the effect: drop the overlay, make sure the galaxy is showing, and
+  // land every star still in flight.
+  function endFx() {
+    const f = fx; if (!f) return;
+    fx = null;
+    cancelAnimationFrame(f.raf); clearTimeout(f.safety);
+    f.root.remove();
+    if (f.tab) f.tab.classList.remove('fx-lit');
+    if (!f.switched) { f.switched = true; showGalaxyWith(f.fresh); }
+    const now = performance.now();
+    for (let k = 0; k < f.P; k++) if (!f.out2[k]) { f.out2[k] = 1; landFresh(f, k, now); }
   }
 
   /* ---------------- HISTORY view ---------------- */
@@ -847,9 +1142,11 @@
       case 'acc-next-bump': withActive(x => { const en = x.entries[e]; en.nextWeight = bumpWeight(DB.nextWeightOf(en), +t.dataset.d); }); syncAcc(e); break;
 
       case 'finish': {
+        const sources = finishSources(), before = DB.totalReps();
         const saved = DB.finishActive();
-        if (saved) { openSession = saved.id; view = 'history'; }
-        render();
+        if (!saved) { render(); break; }
+        openSession = saved.id; // History opens on it later
+        celebrateFinish(sources, before, DB.totalReps());
         break;
       }
       case 'discard': confirmDialog('Discard this workout? Nothing will be saved.', () => { DB.discardActive(); render(); }, { confirmText: 'Discard', danger: true }); break;
@@ -860,7 +1157,7 @@
       case 'add-ex': openEditor(DB.newExercise(t.dataset.day)); break;
       case 'edit-ex': { const ex = DB.getExercise(t.dataset.id); if (ex) openEditor(ex); break; }
 
-      case 'galaxy-preview': { const cur = Math.min(DB.totalReps(), STAR_CAP); galaxyPreview = GALAXY_PHASES.filter(n => n <= cur).pop() ?? 0; scheduleGalaxyPaint(true); break; }
+      case 'galaxy-preview': { galaxyFresh = null; const cur = Math.min(DB.totalReps(), STAR_CAP); galaxyPreview = GALAXY_PHASES.filter(n => n <= cur).pop() ?? 0; scheduleGalaxyPaint(true); break; }
       case 'galaxy-prev': { const i = GALAXY_PHASES.indexOf(galaxyPreview); if (i > 0) { galaxyPreview = GALAXY_PHASES[i - 1]; scheduleGalaxyPaint(false); } break; }
       case 'galaxy-next': { const i = GALAXY_PHASES.indexOf(galaxyPreview); if (i < GALAXY_PHASES.length - 1) { galaxyPreview = GALAXY_PHASES[i + 1]; scheduleGalaxyPaint(false); } break; }
       case 'galaxy-exit': galaxyPreview = null; scheduleGalaxyPaint(true); break;
@@ -951,7 +1248,7 @@
   window.addEventListener('blur', endDrag);
 
   /* ---------------- tabs + boot ---------------- */
-  tabbar.addEventListener('click', (ev) => { const b = ev.target.closest('.tab'); if (!b) return; view = b.dataset.tab; galaxyPreview = null; render(); });
+  tabbar.addEventListener('click', (ev) => { const b = ev.target.closest('.tab'); if (!b) return; view = b.dataset.tab; galaxyPreview = null; galaxyFresh = null; render(); });
 
   // Keep the galaxy canvas backing store matched to its CSS size (e.g. phone
   // rotation). Debounced: desktop window-dragging fires dozens of events/sec and

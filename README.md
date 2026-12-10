@@ -24,7 +24,10 @@ Built around a three-day split: **Leg Day**, **Push Day** (chest/shoulders/trice
 - **Stats tab** — per-exercise charts: heaviest set over time (bodyweight: total reps).
 - **Galaxy tab** — a slowly rotating sphere of stars; every rep in History adds one star,
   older workouts and their pull-ups included (capped at 10,000). A preview mode steps
-  through the 0→10,000 journey.
+  through the 0→10,000 journey. **Finish workout** plays a short celebration: each set's
+  reps fly into a racing counter, the total turns into stars that stream into the Galaxy
+  tab and out to their places in the sphere, arriving blue and fading to gold. Tap to
+  skip; reduced-motion skips straight to the galaxy.
 - **History tab** — browse every finished workout.
 - **Program tab** — add/edit/remove/reorder exercises per day and in the Every day list.
 - **Backup tab** — export all data to a `.json` file and re-import it anytime.

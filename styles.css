@@ -221,3 +221,16 @@ canvas.galaxy { display: block; margin: 0 auto; width: 100%; max-width: 340px; a
 /* Fixed width + nowrap: the label text changes every step, so pinning its box keeps
    the centered flex row from reflowing on each tap during fast cycling. */
 .galaxy-preview-label { width: 170px; text-align: center; white-space: nowrap; font-weight: 600; font-size: 0.95rem; }
+
+/* ---------- finish-workout effect ----------
+   One canvas over everything (stars fly onto the tab bar), a plain dim layer over the
+   content only (no backdrop-filter: same iOS compositor hazard as the galaxy). The
+   root takes every tap, which skips to the end. */
+.fx { position: fixed; inset: 0; z-index: 40; touch-action: none; }
+.fx-dim { position: absolute; left: 0; right: 0; top: 0; bottom: calc(var(--tabbar-h) + var(--safe-b)); background: rgba(10, 12, 16, 0.88); opacity: 0; transition: opacity 0.3s ease; }
+.fx.dimmed .fx-dim { opacity: 1; }
+.fx-canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.fx-skip { position: absolute; left: 0; right: 0; bottom: calc(var(--tabbar-h) + var(--safe-b) + 16px); text-align: center; color: var(--dim); font-size: 0.8rem; opacity: 0; transition: opacity 0.3s ease; pointer-events: none; }
+.fx.dimmed .fx-skip { opacity: 0.8; }
+.tab.fx-lit { color: var(--accent); }
+.tab.fx-lit .tab-ico { filter: none; }
